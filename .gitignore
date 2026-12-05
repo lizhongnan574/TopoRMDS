@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+real_data/
+figures/
+*.json
+.venv/
+.DS_Store
+Thumbs.db
