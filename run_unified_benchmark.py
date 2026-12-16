@@ -879,7 +879,7 @@ def run_exp4_gm12878(gnn_ma_runner=None) -> dict:
             hold_dscc = tm.evaluate_hic_fit(xyz_tr, f_clean, hi, hj)
             row["methods"][mname] = {"obs_dscc": obs_dscc, "heldout_dscc": hold_dscc, "seconds": dt_full}
 
-        if gnn_ma_runner is not None and chrom in ("chr4", "chr18"):
+        if gnn_ma_runner is not None and chrom in ("chr4", "chr18", "chr19"):
             for gname in ("HiC-GNN", "GAT-HiC"):
                 xyz_tr, dt_g = gnn_ma_runner(f_train, gname)
                 hold_g = tm.evaluate_hic_fit(xyz_tr, f_clean, hi, hj)
@@ -936,6 +936,21 @@ def run_exp5_ablation_and_scale(workers: int = 8) -> dict:
     sens_ids = {"helixdata2_k50_noise0.5", "randwalkdata_k50_noise0.25", "randwalkdata2_k25_noise0.25", "randwalkpois_count80"}
     sens_specs = [(sc, sd) for sc, sd in main_specs if sc.id in sens_ids]
 
+    shortcut2_mats = []
+    for sc in [Scenario("helixdata2", 50, 0.25), Scenario("helixdata2", 25, 0.25), Scenario("randwalkdata", 50, 0.25), Scenario("randwalkdata2", 25, 0.25)]:
+        for sd in range(2026, 2031):
+            f_base, truth = simulate_archive_style(sc, seed=sd)
+            oi, _ = tm.observed_edges(f_base)
+            ui, vj = np.where(np.triu(f_base == 0, 1))
+            long_unobs = np.flatnonzero((vj - ui) >= 15)
+            n_add = max(1, int(round(0.02 * len(oi))))
+            rng_sc = np.random.default_rng(sd + 200)
+            pick = rng_sc.choice(long_unobs, size=min(n_add, len(long_unobs)), replace=False)
+            f_fp = f_base.copy()
+            hi_val = float(np.quantile(f_base[f_base > 0], 0.90))
+            f_fp[ui[pick], vj[pick]] = f_fp[vj[pick], ui[pick]] = hi_val
+            shortcut2_mats.append((f_fp, truth))
+
     with ProcessPoolExecutor(max_workers=workers) as ex:
         abl_res = list(ex.map(_worker_ablation, [(an, kw, main_specs, tad_specs, sp_specs) for an, kw in ablation_configs.items()]))
         sens_res = list(ex.map(_worker_sensitivity, [(pn, mult, sens_specs) for pn in ("rho_scale", "tau_scale", "gamma_scale") for mult in (0.5, 0.75, 1.0, 1.25, 1.5)]))
@@ -944,9 +959,12 @@ def run_exp5_ablation_and_scale(workers: int = 8) -> dict:
     for an, val in ablation_out.items():
         print(f"  Ablation {an:20s}: main={val['main_mean']:.4f}, outlier={val['outlier_mean']:.4f}, gm1000k={val['gm06990_1000k_mean']:.4f}", flush=True)
 
-    sensitivity_out: dict = {pn: {} for pn in ("rho_scale", "tau_scale", "gamma_scale")}
+    sensitivity_out: dict = {pn: {} for pn in ("rho_scale", "tau_scale", "gamma_scale", "tau_scale_shortcut2pct")}
     for pn, mult, val in sens_res:
         sensitivity_out[pn][str(mult)] = val
+    for mult in (0.5, 0.75, 1.0, 1.25, 1.5):
+        vals_sc = [tm.evaluate_prediction(tm.topormds(f_fp, alpha=1.0, auto_filter=False, tau_scale=mult)[0], truth, f_fp)["normalized_rmsd"] for f_fp, truth in shortcut2_mats]
+        sensitivity_out["tau_scale_shortcut2pct"][str(mult)] = float(np.mean(vals_sc))
 
     # Monotonic MM Convergence trace on GM06990 chr10 1000k (Classical MDS Init vs 5 Random Starts)
     fh_c10, _, _ = tm.filter_dual_enzyme(load_gm06990_matrix("HindIII", "1000k", "chr10"), load_gm06990_matrix("NcoI", "1000k", "chr10"))
@@ -966,7 +984,7 @@ def run_exp5_ablation_and_scale(workers: int = 8) -> dict:
             reg = float(np.sum(x * (rho_lap10 @ x)))
             objs.append(stress + reg)
             x = tm._guttman_step_unified(x, i10, j10, w10, d10, rho_lap10, use_cg=False)
-        return [o / max(objs[0], 1e-12) for o in objs]
+        return objs
 
     cmds_trace = _trace_mm(tm._init_classical_mds(fh_c10, i10, j10, alpha=1.0))
     rand_traces = []

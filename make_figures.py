@@ -45,7 +45,7 @@ COLORS = {
 def make_fig1(results: dict) -> None:
     """Fig 1: Noise tail mechanism & clean TopoRMDS pipeline."""
     fig = plt.figure(figsize=(14.0, 5.2))
-    gs = fig.add_gridspec(1, 2, width_ratios=[1.05, 1.35], wspace=0.18, left=0.06, right=0.98, top=0.86, bottom=0.14)
+    gs = fig.add_gridspec(1, 2, width_ratios=[1.05, 1.35], wspace=0.18, left=0.06, right=0.98, top=0.90, bottom=0.14)
 
     ax1 = fig.add_subplot(gs[0, 0])
     rng = np.random.default_rng(2026)
@@ -66,31 +66,30 @@ def make_fig1(results: dict) -> None:
 
     ax2 = fig.add_subplot(gs[0, 1])
     ax2.axis("off")
-    ax2.set_xlim(0, 10.6)
+    ax2.set_xlim(0, 10.9)
     ax2.set_ylim(0, 6)
     ax2.set_title("B. Unified TopoRMDS & TopoRMDS+ Reconstruction Pipeline", loc="left", fontweight="bold")
 
     def _box(x, y, w, h, text, fc="#f8f9fa", ec="#343a40", lw=1.3):
         rect = mpatches.FancyBboxPatch((x, y), w, h, boxstyle="round,pad=0.12,rounding_size=0.15", facecolor=fc, edgecolor=ec, linewidth=lw)
         ax2.add_patch(rect)
-        ax2.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=8.3, linespacing=1.25)
+        ax2.text(x + w / 2, y + h / 2, text, ha="center", va="center", fontsize=7.8, linespacing=1.25)
 
     def _arrow(x1, y1, x2, y2):
         ax2.annotate("", xy=(x2, y2), xytext=(x1, y1), arrowprops=dict(arrowstyle="->", color="#495057", lw=1.4))
 
     _box(0.15, 2.25, 1.75, 1.5, "Hi-C Matrix $F$\n(Filter isolated bins\n& Classical MDS init)", fc="#edf2f4", ec="#495057")
-    _box(2.55, 4.1, 2.75, 1.25, "1. Observed Contacts $\\Omega$\nInv-Var $1/(d^2+0.05)$\n+ Cauchy Outlier Damping", fc="#ffe5e5", ec="#d62828")
-    _box(2.55, 2.35, 2.75, 1.25, "2. Sparse Indirect Prior\n2-Hop Triangle Bounds +\nSoft-Min / Landmarks ($c<0.35$)", fc="#fff3cd", ec="#f77f00")
-    _box(2.55, 0.6, 2.75, 1.25, "3. Polymer-Graph & Repulsion\nCosine-Gated Chain + O/E Loops\n+ Non-Collision Hinge", fc="#e0f2fe", ec="#0077b6")
-    _box(5.95, 2.05, 2.3, 1.9, "Monotone SMACOF Solver\n$N\\leq 650$: Direct Solve\n$N>650$: Precond. CG\n(+ Brent $\\alpha$ in TopoRMDS+)", fc="#e8f5e9", ec="#2a9d8f", lw=1.6)
-    _box(8.85, 2.35, 1.5, 1.3, "3D Coordinates\n$X \\in \\mathbb{R}^{N\\times 3}$\n(Strictly Monotone)", fc="#f1faee", ec="#1d3557", lw=1.5)
+    _box(2.45, 4.1, 2.9, 1.25, "1. Observed Contacts $\\Omega$\nInv-Var $1/(d^2+0.05)$\n+ Cauchy Outlier Damping", fc="#ffe5e5", ec="#d62828")
+    _box(2.45, 2.35, 2.9, 1.25, "2. Sparse Indirect Prior\n2-Hop Triangle Bounds +\nSoft-Min / Landmarks ($c<0.35$)", fc="#fff3cd", ec="#f77f00")
+    _box(2.45, 0.6, 2.9, 1.25, "3. Polymer-Graph & Repulsion\nCosine-Gated Chain + O/E Loops\n+ Non-Collision Hinge", fc="#e0f2fe", ec="#0077b6")
+    _box(5.90, 2.05, 2.45, 1.9, "Inner-Monotone SMACOF\n$N\\leq 650$: Direct Solve\n$N>650$: Precond. CG\n(+ Brent $\\alpha$ in TopoRMDS+)", fc="#e8f5e9", ec="#2a9d8f", lw=1.6)
+    _box(8.90, 2.35, 1.75, 1.3, "3D Coordinates\n$X \\in \\mathbb{R}^{N\\times 3}$\n(Piecewise-Monotone)", fc="#f1faee", ec="#1d3557", lw=1.5)
 
     for yt in (4.7, 3.0, 1.2):
-        _arrow(1.95, 3.0, 2.48, yt)
-        _arrow(5.35, yt, 5.88, 3.0)
-    _arrow(8.30, 3.0, 8.78, 3.0)
+        _arrow(1.95, 3.0, 2.38, yt)
+        _arrow(5.40, yt, 5.83, 3.0)
+    _arrow(8.40, 3.0, 8.83, 3.0)
 
-    fig.suptitle("Figure 1: Noise Error Mechanism and TopoRMDS Methodological Overview", x=0.06, y=0.96, ha="left", fontsize=13, fontweight="bold")
     fig.savefig(FIG_DIR / "fig1_framework_overview.png", dpi=300)
     plt.close(fig)
 
@@ -122,7 +121,7 @@ def make_fig2(results: dict) -> None:
     }
 
     fig, axes = plt.subplots(2, 4, figsize=(16.5, 7.6), sharey=False)
-    fig.subplots_adjust(left=0.055, right=0.985, bottom=0.09, top=0.81, wspace=0.22, hspace=0.38)
+    fig.subplots_adjust(left=0.055, right=0.985, bottom=0.09, top=0.87, wspace=0.22, hspace=0.38)
 
     for ax, (title, sids, xlabels, xlabel) in zip([axes[0, 0], axes[0, 1], axes[0, 2], axes[1, 0], axes[1, 1], axes[1, 2]], families):
         xs = np.arange(len(sids))
@@ -163,8 +162,7 @@ def make_fig2(results: dict) -> None:
     ax_sp.grid(axis="y", alpha=0.22)
 
     handles, labels = axes[0, 0].get_legend_handles_labels()
-    fig.suptitle("Figure 2: Comprehensive Simulated Benchmarks (112 Core Cases Across Helix, Random Walk, TAD, and Ultra-Sparse Regimes)", x=0.055, y=0.96, ha="left", fontsize=13.5, fontweight="bold")
-    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.05, 0.91), ncols=6, frameon=False)
+    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.05, 0.965), ncols=6, frameon=False)
     fig.savefig(FIG_DIR / "fig2_simulated_benchmarks.png", dpi=300)
     plt.close(fig)
 
@@ -177,7 +175,7 @@ def make_fig3(results: dict) -> None:
     methods = ["ShRec3D", "ShNeigh1", "ShNeigh2", "TopoRMDS", "TopoRMDS+"]
 
     fig = plt.figure(figsize=(15.0, 8.8))
-    gs = fig.add_gridspec(2, 3, height_ratios=[1.0, 1.15], hspace=0.35, wspace=0.24, left=0.06, right=0.98, top=0.86, bottom=0.06)
+    gs = fig.add_gridspec(2, 3, height_ratios=[1.0, 1.15], hspace=0.35, wspace=0.24, left=0.06, right=0.98, top=0.89, bottom=0.06)
 
     for p_idx, (metric, ylabel, title) in enumerate([
         ("mean_cross_nrmsd", "Cross-Enzyme nRMSD (lower is better)", "A. Cross-Enzyme 3D Consistency (nRMSD ↓)"),
@@ -199,7 +197,7 @@ def make_fig3(results: dict) -> None:
         ax.grid(axis="y", alpha=0.22)
 
     handles, labels = fig.axes[0].get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.055, 0.915), ncols=5, frameon=False)
+    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.055, 0.965), ncols=5, frameon=False)
 
     overlay = exp2["chrx_200k_overlay"]
     for c_idx, m in enumerate(["ShRec3D", "ShNeigh1", "TopoRMDS"]):
@@ -218,7 +216,6 @@ def make_fig3(results: dict) -> None:
         if c_idx == 0:
             ax3.legend(loc="upper left", frameon=False, fontsize=8.5)
 
-    fig.suptitle("Figure 3: Real Dual-Enzyme GM06990 Hi-C Validation Across 23 Chromosomes (All 5 Methods Complete)", x=0.06, y=0.965, ha="left", fontsize=13.5, fontweight="bold")
     fig.savefig(FIG_DIR / "fig3_gm06990_dual_enzyme.png", dpi=300)
     plt.close(fig)
 
@@ -229,7 +226,7 @@ def make_fig4_self_fit(results: dict) -> None:
     methods = ["ShRec3D", "ShNeigh1", "ShNeigh2", "TopoRMDS", "TopoRMDS+"]
 
     fig = plt.figure(figsize=(15.5, 8.2))
-    gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 1.05], width_ratios=[1.0, 1.35], hspace=0.36, wspace=0.20, left=0.06, right=0.985, top=0.86, bottom=0.09)
+    gs = fig.add_gridspec(2, 2, height_ratios=[1.0, 1.05], width_ratios=[1.0, 1.35], hspace=0.36, wspace=0.20, left=0.06, right=0.985, top=0.89, bottom=0.09)
 
     # Panel A: 23-chr mean Self-Fit dSCC across 1000k, 500k, 200k
     ax1 = fig.add_subplot(gs[0, 0])
@@ -284,8 +281,7 @@ def make_fig4_self_fit(results: dict) -> None:
     ax4.grid(axis="y", alpha=0.22)
 
     handles, labels = ax1.get_legend_handles_labels()
-    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.055, 0.915), ncols=5, frameon=False)
-    fig.suptitle("Figure 4: 23-Chromosome Self-Fit Validation Against Expected Input Hi-C Distances (GM06990)", x=0.06, y=0.965, ha="left", fontsize=13.5, fontweight="bold")
+    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.055, 0.965), ncols=5, frameon=False)
     fig.savefig(FIG_DIR / "fig4_gm06990_self_fit.png", dpi=300)
     plt.close(fig)
 
@@ -299,7 +295,7 @@ def make_fig5_fish(results: dict) -> None:
     methods = [m for m in all_m if m in ens["IMR90"]["methods"]]
 
     fig = plt.figure(figsize=(15.8, 5.4))
-    gs = fig.add_gridspec(1, 4, width_ratios=[1.25, 1.35, 0.85, 0.85], wspace=0.25, left=0.05, right=0.985, top=0.80, bottom=0.14)
+    gs = fig.add_gridspec(1, 4, width_ratios=[1.25, 1.35, 0.85, 0.85], wspace=0.25, left=0.05, right=0.985, top=0.86, bottom=0.14)
 
     ax1 = fig.add_subplot(gs[0, 0])
     cls = ["IMR90", "A549", "HCT116"]
@@ -348,8 +344,7 @@ def make_fig5_fish(results: dict) -> None:
             ax3.legend(loc="upper left", frameon=False, fontsize=7.5)
 
     handles, labels = ax1.get_legend_handles_labels()
-    fig.suptitle("Figure 5: Super-Resolution 3D-FISH Microscopy Validation (Bintu et al., Science 2018; chr21:28–30 Mb)", x=0.05, y=0.96, ha="left", fontsize=13, fontweight="bold")
-    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.045, 0.90), ncols=len(methods), frameon=False)
+    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.045, 0.965), ncols=len(methods), frameon=False)
     fig.savefig(FIG_DIR / "fig5_bintu_fish_validation.png", dpi=300)
     plt.close(fig)
 
@@ -364,14 +359,14 @@ def make_fig6_gm12878(results: dict) -> None:
     methods = [m for m in all_m if any(m in r["methods"] for r in recs)]
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(15.5, 5.1), gridspec_kw={"width_ratios": [1.45, 1.0]})
-    fig.subplots_adjust(left=0.06, right=0.985, top=0.80, bottom=0.16, wspace=0.20)
+    fig.subplots_adjust(left=0.06, right=0.985, top=0.86, bottom=0.16, wspace=0.20)
 
     x = np.arange(len(recs))
     w = 0.84 / len(methods)
     for k, m in enumerate(methods):
         vals = [r["methods"][m]["heldout_dscc"] if m in r["methods"] else 0.0 for r in recs]
         ax1.bar(x + (k - 0.5 * (len(methods) - 1)) * w, vals, width=w * 0.9, color=COLORS[m], label=m)
-    ax1.set_xticks(x, [f"{r['chrom']}\n({r['resolution']}, N={r['n_loci']})" for r in recs], fontsize=8.0)
+    ax1.set_xticks(x, [f"{r['chrom']}\n{r['resolution']} ({r['n_loci']})" for r in recs], fontsize=7.6)
     ax1.set_ylim(0.50, 1.03)
     ax1.set_ylabel("10% Held-out Edge dSCC ↑")
     ax1.set_title("A. GM12878 Multi-Resolution Generalization (Mask-Aware GNNs)", loc="left", fontweight="bold")
@@ -381,6 +376,15 @@ def make_fig6_gm12878(results: dict) -> None:
         xs_m = [r["N"] for r in scale if r.get(m) is not None]
         ys_m = [r[m] for r in scale if r.get(m) is not None]
         ax2.plot(xs_m, ys_m, label=m, color=COLORS[m], linestyle=ls, marker=mk, lw=2.0)
+    ax2.axvline(300, color="gray", linestyle=":", lw=1.0, alpha=0.7)
+    ax2.annotate(
+        "N>300:\nLandmark switch",
+        xy=(300, 1.43),
+        xytext=(420, 0.11),
+        fontsize=7.5,
+        color="#495057",
+        arrowprops=dict(arrowstyle="->", color="gray", lw=0.8),
+    )
     ax2.set_yscale("log")
     ax2.set_xlabel("Number of Genomic Loci $N$")
     ax2.set_ylabel("Runtime (seconds, log scale)")
@@ -389,8 +393,7 @@ def make_fig6_gm12878(results: dict) -> None:
     ax2.legend(frameon=False, loc="upper left")
 
     handles, labels = ax1.get_legend_handles_labels()
-    fig.suptitle("Figure 6: GM12878 Multi-Resolution Held-Out Prediction & Computational Scalability", x=0.06, y=0.96, ha="left", fontsize=13, fontweight="bold")
-    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.055, 0.90), ncols=len(methods), frameon=False)
+    fig.legend(handles, labels, loc="upper left", bbox_to_anchor=(0.055, 0.965), ncols=len(methods), frameon=False)
     fig.savefig(FIG_DIR / "fig6_gm12878_and_scalability.png", dpi=300)
     plt.close(fig)
 
@@ -404,7 +407,7 @@ def make_fig7_ablation_bio(results: dict) -> None:
     conv = exp5["convergence"]
 
     fig, axes = plt.subplots(2, 2, figsize=(14.5, 9.0))
-    fig.subplots_adjust(left=0.065, right=0.98, top=0.90, bottom=0.08, wspace=0.22, hspace=0.34)
+    fig.subplots_adjust(left=0.065, right=0.96, top=0.94, bottom=0.08, wspace=0.28, hspace=0.34)
 
     # Panel A: Ablation
     ax1 = axes[0, 0]
@@ -422,22 +425,36 @@ def make_fig7_ablation_bio(results: dict) -> None:
     ax1.legend(frameon=False, fontsize=7.8, ncols=2, loc="upper right")
     ax1.grid(axis="y", alpha=0.22)
 
-    # Panel B: Sensitivity (+/-50%)
+    # Panel B: Sensitivity (+/-50%) with 2%-shortcut Cauchy trade-off on right axis
     ax2 = axes[0, 1]
     mults = [0.5, 0.75, 1.0, 1.25, 1.5]
     for pname, plabel, col, mk in [
-        ("rho_scale", "Laplacian $\\rho$ multiplier", "#d62828", "o"),
-        ("tau_scale", "Cauchy $\\tau$ multiplier", "#0077b6", "s"),
-        ("gamma_scale", "Indirect-prior $\\gamma$ multiplier", "#f77f00", "^"),
+        ("rho_scale", "Laplacian $\\rho$ (standard)", "#d62828", "o"),
+        ("tau_scale", "Cauchy $\\tau$ (standard)", "#0077b6", "s"),
+        ("gamma_scale", "Indirect-prior $\\gamma$ (standard)", "#f77f00", "^"),
     ]:
         ys = [sens[pname][str(m)] for m in mults]
         ax2.plot(mults, ys, label=plabel, color=col, marker=mk, lw=2.0)
+    ax2.axvline(1.0, color="gray", linestyle=":", lw=1.0, alpha=0.7)
     ax2.set_xticks(mults, [f"{m}x" for m in mults])
+    ax2.set_ylim(0.10, 0.22)
     ax2.set_xlabel("Hyperparameter Perturbation Factor")
-    ax2.set_ylabel("Mean nRMSD ↓ (20 Noisy/Sparse Cases)")
+    ax2.set_ylabel("Mean nRMSD ↓ (Standard Noisy/Sparse)")
     ax2.set_title("B. Hyperparameter Sensitivity ($\\pm 50\\%$)", loc="left", fontweight="bold")
-    ax2.legend(frameon=False)
     ax2.grid(axis="y", alpha=0.22)
+
+    ax2_r = ax2.twinx()
+    ax2_r.spines["top"].set_visible(False)
+    ax2_r.spines["right"].set_color("#0077b6")
+    ys_sc2 = [sens["tau_scale_shortcut2pct"][str(m)] for m in mults]
+    ax2_r.plot(mults, ys_sc2, label="Cauchy $\\tau$ (2% shortcuts, right)", color="#0077b6", linestyle="--", marker="s", mfc="white", lw=1.8)
+    ax2_r.set_ylim(0.625, 0.665)
+    ax2_r.set_ylabel("Mean nRMSD ↓ (2% Shortcuts)", color="#0077b6")
+    ax2_r.tick_params(axis="y", colors="#0077b6")
+
+    h_l, l_l = ax2.get_legend_handles_labels()
+    h_r, l_r = ax2_r.get_legend_handles_labels()
+    ax2.legend(h_l + h_r, l_l + l_r, frameon=False, fontsize=7.5, loc="upper left", ncols=2)
 
     # Panel C: 3D A/B Compartment Segregation (GM06990 500kb)
     ax3 = axes[1, 0]
@@ -463,12 +480,11 @@ def make_fig7_ablation_bio(results: dict) -> None:
     ax4.plot(iters, conv["cmds_trace"], color="#d62828", lw=2.2, label="Classical MDS Init")
     ax4.set_yscale("log")
     ax4.set_xlabel("SMACOF / Guttman Iteration $t$")
-    ax4.set_ylabel("Normalized Objective $\\mathcal{J}(X^{(t)}) / \\mathcal{J}(X^{(0)})$")
-    ax4.set_title("D. Monotonic MM Convergence (GM06990 chr10 1000 kb)", loc="left", fontweight="bold")
+    ax4.set_ylabel("Objective $\\mathcal{J}(X^{(t)})$ (log scale)")
+    ax4.set_title("D. Inner-Monotone MM Convergence (GM06990 chr10 1000 kb)", loc="left", fontweight="bold")
     ax4.legend(frameon=False, loc="upper right")
     ax4.grid(True, which="both", alpha=0.2)
 
-    fig.suptitle("Figure 7: Ablation Analysis, Parameter Stability, 3D Compartment Purity, and Convergence", x=0.065, y=0.965, ha="left", fontsize=13.5, fontweight="bold")
     fig.savefig(FIG_DIR / "fig7_ablation_biology_convergence.png", dpi=300)
     plt.close(fig)
 
@@ -480,7 +496,7 @@ def make_fig8_stress(results: dict) -> None:
     sc = exp1["shortcut_stress"]
 
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.8, 5.0))
-    fig.subplots_adjust(left=0.065, right=0.98, top=0.83, bottom=0.14, wspace=0.22)
+    fig.subplots_adjust(left=0.065, right=0.98, top=0.90, bottom=0.14, wspace=0.22)
 
     alphas = am["alphas"]
     for m, ls, mk in [("ShRec3D", ":", "v"), ("ShNeigh1", "--", "s"), ("ShNeigh2", "-.", "^"), ("TopoRMDS", "-", "o"), ("TopoRMDS+", "-", "P")]:
@@ -505,7 +521,6 @@ def make_fig8_stress(results: dict) -> None:
     ax2.legend(frameon=False, loc="lower right", ncols=2)
     ax2.grid(axis="y", alpha=0.22)
 
-    fig.suptitle("Figure 8: Power-Law Adaptation and Spurious Shortcut Resilience", x=0.065, y=0.95, ha="left", fontsize=13.5, fontweight="bold")
     fig.savefig(FIG_DIR / "fig8_stress_tests.png", dpi=300)
     plt.close(fig)
 
