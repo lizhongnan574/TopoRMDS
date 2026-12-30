@@ -85,10 +85,43 @@ def test_self_fit_evaluation():
     assert np.isfinite(sf["self_pcc_log"]) and sf["self_pcc_log"] > 0.90, f"Unexpected self_pcc_log: {sf}"
 
 
+def test_strict_monotonicity():
+    f_noisy, truth = _toy_helix(50, alpha=1.0, noise=0.35, seed=123)
+    xyz, _, info = tm.topormds(f_noisy, alpha=1.0, auto_filter=False, return_trace=True)
+    trace = info["obj_trace"]
+    assert info["mono_violations"] == 0, f"Monotonicity violated: {info['mono_violations']}"
+    assert len(trace) >= 2 and all(trace[k + 1] <= trace[k] + 1e-10 for k in range(len(trace) - 1)), (
+        f"Non-monotone trace: {trace}"
+    )
+    assert tm.evaluate_prediction(xyz, truth, f_noisy)["normalized_rmsd"] < 0.25
+
+    # Verify strict monotonicity from random initialization as well
+    xr = np.random.default_rng(77).normal(size=(50, 3))
+    _, _, info_r = tm.topormds(f_noisy, alpha=1.0, auto_filter=False, return_trace=True, x_init=xr)
+    tr_r = info_r["obj_trace"]
+    assert info_r["mono_violations"] == 0
+    assert all(tr_r[k + 1] <= tr_r[k] + 1e-10 for k in range(len(tr_r) - 1))
+
+
+def test_ice_balance():
+    f, _ = _toy_helix(30, noise=0.1)
+    # Inject synthetic row/column bias
+    bias = np.linspace(0.5, 2.0, 30)
+    f_biased = f * (bias[:, None] * bias[None, :])
+    f_bal = tm.ice_balance(f_biased)
+    rs = f_bal.sum(axis=1)
+    active = rs > 0
+    rel_spread = float(np.std(rs[active]) / np.mean(rs[active]))
+    assert rel_spread < 1e-3, f"ICE balance spread too large: {rel_spread}"
+    assert np.allclose(f_bal, f_bal.T)
+
+
 if __name__ == "__main__":
     test_filter_and_holdout()
     test_alignment_invariance()
     test_dense_and_sparse_cg_solvers()
     test_topormds_plus_alpha_recovery()
     test_self_fit_evaluation()
+    test_strict_monotonicity()
+    test_ice_balance()
     print("ALL TOPORMDS UNIT TESTS PASSED!")

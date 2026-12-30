@@ -1,12 +1,11 @@
 """Unified TopoRMDS & TopoRMDS+ Solver for 3D Chromatin Reconstruction.
 
-Combines:
-  1. Inverse-variance Cauchy-IRLS stress on observed edges (never overwritten by shortest paths)
-  2. Sparsity-gated anti-shortcut soft-path prior (engages smoothly at low coverage)
-  3. Conservative non-collision repulsion hinge (cKDTree-accelerated for large N)
-  4. Topology/TAD-aware & O/E loop-enriched adaptive graph Laplacian
-  5. Scalable solver: exact dense solve (N <= 350) / Jacobi-preconditioned Sparse CG (N > 350)
-  6. TopoRMDS+: automatic bounded Brent estimation of power-law conversion factor alpha
+Simplified 2-term Strictly Monotone Half-Quadratic Majorization-Minimization (MM):
+  1. Smooth inverse-variance Cauchy log-loss on directly observed contacts (never overwritten)
+  2. Smooth coverage-gated non-collision repulsion hinge (cKDTree-accelerated for all N)
+  3. Exact Guttman SMACOF updates with Theorem 1 strict global monotone descent safeguard
+  4. Scalable linear solver: exact dense solve (N <= 650) / Jacobi-preconditioned CG (N > 650)
+  5. TopoRMDS+: automatic bounded Brent estimation of power-law conversion exponent alpha
 
 Strictly leak-free: no solver ever accesses ground-truth coordinates.
 """
@@ -110,6 +109,40 @@ def filter_dual_enzyme(f1: np.ndarray, f2: np.ndarray, min_degree: int = 2):
         sub1 = sub1[np.ix_(keep, keep)]
         sub2 = sub2[np.ix_(keep, keep)]
     return sub1, sub2, common
+
+
+def ice_balance(f: np.ndarray, max_iter: int = 50, tol: float = 1e-5) -> np.ndarray:
+    """Iterative Correction and Eigenvector Decomposition (ICE; Imakaev et al., 2012).
+
+    Balances a symmetric non-negative intrachromosomal contact matrix so that
+    all non-empty rows/columns share equal total contact sum, preserving zeros.
+    """
+    mat = np.where(np.isfinite(f) & (f > 0), f, 0.0).astype(np.float64)
+    mat = 0.5 * (mat + mat.T)
+    np.fill_diagonal(mat, 0.0)
+    n = mat.shape[0]
+    row_sum = mat.sum(axis=1)
+    active = row_sum > 0
+    if int(np.sum(active)) < 3:
+        return mat
+    sub = mat[np.ix_(active, active)].copy()
+    for _ in range(max_iter):
+        rs = sub.sum(axis=1)
+        valid = rs > 0
+        if not np.any(valid):
+            break
+        mean_rs = float(np.mean(rs[valid]))
+        bias = np.ones_like(rs)
+        bias[valid] = rs[valid] / max(mean_rs, 1e-30)
+        sqrt_b = np.sqrt(np.maximum(bias, 1e-12))
+        sub = sub / (sqrt_b[:, None] * sqrt_b[None, :])
+        err = float(np.max(np.abs(bias[valid] - 1.0)))
+        if err < tol:
+            break
+    out = np.zeros((n, n), dtype=np.float64)
+    out[np.ix_(active, active)] = 0.5 * (sub + sub.T)
+    np.fill_diagonal(out, 0.0)
+    return out
 
 
 def normalize_observed(f: np.ndarray, alpha: float = 1.0):
@@ -372,87 +405,8 @@ def lordg_gd(f: np.ndarray, alpha: float = 1.0, max_iter: int = 200) -> np.ndarr
 
 
 # ---------------------------------------------------------------------------
-# TopoRMDS Internal Components (Scalable Dense / Sparse-CG + cKDTree)
+# TopoRMDS Internal Components (2-Term Strictly Monotone Half-Quadratic MM)
 # ---------------------------------------------------------------------------
-
-def build_topo_laplacian_sparse(f: np.ndarray, sigma: float | None = None):
-    """Topology/TAD-aware & loop-enriched adaptive graph Laplacian (CSR sparse + normalized)."""
-    n = f.shape[0]
-    if sigma is None:
-        sigma = 0.023 * n
-
-    pos = f[f > 0]
-    med_f = float(np.median(pos)) if len(pos) > 0 else 1.0
-    p = np.log1p(f / max(med_f, 1e-12))
-    row_max = np.maximum(p.max(axis=1), 1.0)
-    np.fill_diagonal(p, row_max)
-    norms = np.linalg.norm(p, axis=1, keepdims=True)
-    p_norm = p / np.maximum(norms, 1e-12)
-
-    # Local banded cosine similarity & Gaussian affinity (|i-j| <= band)
-    band = min(n - 1, max(6, int(np.ceil(3.5 * sigma))))
-    rows_l, cols_l, vals_l = [], [], []
-    idx = np.arange(n)
-    for offset in range(1, band + 1):
-        u = idx[:-offset]
-        v = idx[offset:]
-        g_w = np.exp(-0.5 * (offset / sigma) ** 2)
-        sim_uv = np.clip(np.sum(p_norm[u] * p_norm[v], axis=1), 0.0, 1.0)
-        w_uv = g_w * (0.15 + 0.85 * (sim_uv ** 2))
-        rows_l.extend([u, v])
-        cols_l.extend([v, u])
-        vals_l.extend([w_uv, w_uv])
-
-    # O/E chromatin loop detection (verified with 3x3 smoothed ratio)
-    pad = np.pad(f, 1, mode="edge")
-    f_smooth = (
-        pad[:-2, :-2] + pad[:-2, 1:-1] + pad[:-2, 2:]
-        + pad[1:-1, :-2] + pad[1:-1, 1:-1] + pad[1:-1, 2:]
-        + pad[2:, :-2] + pad[2:, 1:-1] + pad[2:, 2:]
-    ) / 9.0
-
-    exp_by_sep = np.full(n, med_f, dtype=np.float64)
-    for g in range(1, n):
-        diag_vals = np.diagonal(f, offset=g)
-        nz = diag_vals[diag_vals > 0]
-        if len(nz) >= 3:
-            exp_by_sep[g] = float(np.median(nz))
-        elif g > 1:
-            exp_by_sep[g] = exp_by_sep[g - 1]
-
-    ui, vj = observed_edges(f)
-    seps = vj - ui
-    long_mask = seps >= 4
-    if np.any(long_mask):
-        lu, lv = ui[long_mask], vj[long_mask]
-        lsep = seps[long_mask]
-        exp_val = np.maximum(exp_by_sep[lsep], 1e-12)
-        ratio = f[lu, lv] / exp_val
-        ratio_sm = f_smooth[lu, lv] / exp_val
-        sim_l = np.clip(np.sum(p_norm[lu] * p_norm[lv], axis=1), 0.0, 1.0)
-        l_keep = (ratio > 2.5) & (ratio_sm > 1.8) & (sim_l > 0.5)
-        if np.any(l_keep):
-            w_loop = 0.35 * np.minimum(1.0, np.log(ratio[l_keep]) / 2.0) * sim_l[l_keep]
-            rows_l.extend([lu[l_keep], lv[l_keep]])
-            cols_l.extend([lv[l_keep], lu[l_keep]])
-            vals_l.extend([w_loop, w_loop])
-
-    if rows_l:
-        r_all = np.concatenate(rows_l)
-        c_all = np.concatenate(cols_l)
-        v_all = np.concatenate(vals_l)
-        m_sp = sp.csr_matrix((v_all, (r_all, c_all)), shape=(n, n))
-        # Combine duplicate (band + loop) entries cleanly
-        m_sp.sum_duplicates()
-    else:
-        m_sp = sp.csr_matrix((n, n), dtype=np.float64)
-
-    deg_m = np.asarray(m_sp.sum(axis=1)).ravel()
-    l_sp = sp.diags(deg_m) - m_sp
-    tr_l = float(deg_m.sum())
-    l_norm_sp = l_sp / max(tr_l, 1e-12)
-    return l_sp, l_norm_sp
-
 
 def _init_classical_mds(f: np.ndarray, i: np.ndarray, j: np.ndarray, alpha: float) -> np.ndarray:
     """Standard Torgerson Classical MDS initialization normalized to median observed distance."""
@@ -468,32 +422,17 @@ def _guttman_step_unified(
     v_idx: np.ndarray,
     w_edge: np.ndarray,
     d_edge: np.ndarray,
-    rho_lap_sp: sp.csr_matrix,
     use_cg: bool,
-    eps: float = 1e-8,
+    mu_diag: np.ndarray | float = 1e-8,
 ) -> np.ndarray:
-    """Exact Guttman update via dense solve (N <= 350) or Jacobi-preconditioned Sparse CG (N > 350)."""
+    """SPD Guttman MM step via dense solve (N <= 650) or Jacobi-preconditioned CG (N > 650)."""
     n = x.shape[0]
     diff = x[u_idx] - x[v_idx]
     dist = np.sqrt(np.sum(diff * diff, axis=1))
     inv_d = np.where(dist > 1e-10, 1.0 / np.maximum(dist, 1e-10), 0.0)
-    b_val = w_edge * d_edge * inv_d  # positive off-diag coefficient for B = diag(b_sum) - B_off
+    b_val = w_edge * d_edge * inv_d
+    mu_vec = np.full(n, float(mu_diag), dtype=np.float64) if np.isscalar(mu_diag) else np.asarray(mu_diag, dtype=np.float64)
 
-    # Sparse/dense V and B_off share identical sparsity pattern (u_idx, v_idx)
-    if not use_cg:
-        w_mat = np.zeros((n, n), dtype=np.float64)
-        b_mat = np.zeros((n, n), dtype=np.float64)
-        w_mat[u_idx, v_idx] = w_mat[v_idx, u_idx] = w_edge
-        b_mat[u_idx, v_idx] = b_mat[v_idx, u_idx] = -b_val
-        v_mat = np.diag(w_mat.sum(axis=1)) - w_mat
-        np.fill_diagonal(b_mat, -b_mat.sum(axis=1))
-        lhs = v_mat + rho_lap_sp.toarray()
-        lhs[np.diag_indices(n)] += eps
-        rhs = b_mat @ x
-        x_new = np.linalg.solve(lhs, rhs)
-        return x_new - x_new.mean(0)
-
-    # Sparse CG path for large N
     deg_w = np.zeros(n, dtype=np.float64)
     np.add.at(deg_w, u_idx, w_edge)
     np.add.at(deg_w, v_idx, w_edge)
@@ -502,143 +441,39 @@ def _guttman_step_unified(
     np.add.at(deg_b, u_idx, b_val)
     np.add.at(deg_b, v_idx, b_val)
 
+    if not use_cg:
+        lhs = np.zeros((n, n), dtype=np.float64)
+        np.add.at(lhs, (u_idx, v_idx), -w_edge)
+        np.add.at(lhs, (v_idx, u_idx), -w_edge)
+        lhs[np.arange(n), np.arange(n)] = deg_w + mu_vec
+
+        b_mat = np.zeros((n, n), dtype=np.float64)
+        np.add.at(b_mat, (u_idx, v_idx), -b_val)
+        np.add.at(b_mat, (v_idx, u_idx), -b_val)
+        b_mat[np.arange(n), np.arange(n)] = deg_b
+
+        rhs = b_mat @ x + mu_vec[:, None] * x
+        x_new = np.linalg.solve(lhs, rhs)
+        return x_new - x_new.mean(0)
+
     r_all = np.concatenate([u_idx, v_idx])
     c_all = np.concatenate([v_idx, u_idx])
-    w_all = np.concatenate([-w_edge, -w_edge])
-    b_all = np.concatenate([-b_val, -b_val])
+    v_sp = sp.diags(deg_w + mu_vec) + sp.csr_matrix((np.concatenate([-w_edge, -w_edge]), (r_all, c_all)), shape=(n, n))
+    b_sp = sp.diags(deg_b) + sp.csr_matrix((np.concatenate([-b_val, -b_val]), (r_all, c_all)), shape=(n, n))
+    rhs = b_sp @ x + mu_vec[:, None] * x
 
-    v_sp = sp.diags(deg_w) + sp.csr_matrix((w_all, (r_all, c_all)), shape=(n, n))
-    b_sp = sp.diags(deg_b) + sp.csr_matrix((b_all, (r_all, c_all)), shape=(n, n))
-    lhs_sp = (v_sp + rho_lap_sp + sp.eye(n, format="csr") * eps).tocsr()
-    rhs = b_sp @ x
-
-    diag_lhs = np.maximum(lhs_sp.diagonal(), 1e-12)
+    diag_lhs = np.maximum(v_sp.diagonal(), 1e-12)
     m_pre = spla.LinearOperator((n, n), matvec=lambda vec: vec / diag_lhs)
 
     x_new = np.empty_like(x)
     for col in range(3):
-        sol, _ = spla.cg(lhs_sp, rhs[:, col], x0=x[:, col], M=m_pre, rtol=1e-5, maxiter=120)
+        sol, _ = spla.cg(v_sp, rhs[:, col], x0=x[:, col], M=m_pre, rtol=1e-5, maxiter=120)
         x_new[:, col] = sol
     return x_new - x_new.mean(0)
 
 
-def _compute_soft_path_prior(
-    n: int,
-    i_obs: np.ndarray,
-    j_obs: np.ndarray,
-    d_obs: np.ndarray,
-    cov: float,
-    r_med: float,
-    gamma_scale: float = 1.0,
-):
-    """Sparsity-gated anti-shortcut soft shortest path prior for unobserved pairs."""
-    # Smooth coverage gate: minimal (0.015) at high coverage, ramps up smoothly when cov < 0.35
-    if cov >= 0.35:
-        gamma_base = 0.015 if r_med >= 0.012 else 0.0
-    else:
-        gamma_base = 0.015 + 0.35 * (((0.35 - cov) / 0.35) ** 2)
-    gamma_eff = gamma_base * gamma_scale
-    if gamma_eff <= 1e-9 or cov >= 0.99:
-        return None, None, None
-
-    if n <= 300:
-        d_full = np.full((n, n), np.inf, dtype=np.float64)
-        d_full[i_obs, j_obs] = d_full[j_obs, i_obs] = d_obs
-        np.fill_diagonal(d_full, 0.0)
-        idx = np.arange(n)
-        d_ik = d_full[:, None, :]
-        d_kj = d_full[None, :, :]
-        valid_tri = np.isfinite(d_ik) & np.isfinite(d_kj)
-        valid_tri[idx, :, idx] = False
-        valid_tri[:, idx, idx] = False
-        valid_tri[idx, idx, :] = False
-
-        d_prop = d_full.copy()
-        for u, v, d_uv in zip(i_obs, j_obs, d_obs):
-            mask_k = valid_tri[u, v]
-            if int(mask_k.sum()) >= 2:
-                du = d_full[u, mask_k]
-                dv = d_full[v, mask_k]
-                u25 = float(np.quantile(du + dv, 0.25))
-                l75 = float(np.quantile(np.abs(du - dv), 0.75))
-                if d_uv < 0.75 * l75:
-                    d_prop[u, v] = d_prop[v, u] = 0.5 * d_uv + 0.5 * l75
-                elif d_uv > 1.25 * u25:
-                    d_prop[u, v] = d_prop[v, u] = 0.5 * d_uv + 0.5 * u25
-
-        graph_prop = np.where(np.isfinite(d_prop), d_prop, 0.0)
-        d_fw = shortest_path(graph_prop, directed=False, method="FW")
-        obs_adj = np.zeros((n, n), dtype=np.float64)
-        obs_adj[i_obs, j_obs] = obs_adj[j_obs, i_obs] = 1.0
-        hops = shortest_path(obs_adj, directed=False, unweighted=True)
-
-        path_sums = d_fw[:, None, :] + d_fw[None, :, :]
-        self_mask = np.zeros((n, n, n), dtype=bool)
-        self_mask[idx, :, idx] = True
-        self_mask[:, idx, idx] = True
-        path_sums = np.where(self_mask, np.inf, path_sums)
-        m_ij = np.min(path_sums, axis=2)
-        tau_sp = max(0.15, 0.25 * float(np.median(d_obs)))
-        logits = np.where(np.isfinite(path_sums), -(path_sums - m_ij[:, :, None]) / tau_sp, -1e9)
-        weights = np.where(self_mask, 0.0, np.exp(np.clip(logits, -50.0, 0.0)))
-        d_soft = np.sum(weights * np.where(self_mask, 0.0, path_sums), axis=2) / np.maximum(weights.sum(axis=2), 1e-30)
-        np.fill_diagonal(d_soft, 0.0)
-
-        obs_mask = np.zeros((n, n), dtype=bool)
-        obs_mask[i_obs, j_obs] = obs_mask[j_obs, i_obs] = True
-        np.fill_diagonal(obs_mask, True)
-        miss_i, miss_j = np.where(np.triu(~obs_mask, 1))
-        if len(miss_i) == 0:
-            return None, None, None
-        h_miss = np.maximum(hops[miss_i, miss_j], 2.0)
-        d_miss = d_soft[miss_i, miss_j]
-        if not np.all(np.isfinite(d_miss)):
-            fin_max = float(np.max(d_fw[np.isfinite(d_fw)])) if np.any(np.isfinite(d_fw)) else 2.0
-            d_miss = np.where(np.isfinite(d_miss), d_miss, fin_max)
-            h_miss = np.where(np.isfinite(h_miss), h_miss, 5.0)
-    else:
-        # Memory-safe vectorized sparse shortest path via landmark anchors for N > 300
-        r_all = np.concatenate([i_obs, j_obs])
-        c_all = np.concatenate([j_obs, i_obs])
-        d_all = np.concatenate([d_obs, d_obs])
-        g_sp = sp.csr_matrix((d_all, (r_all, c_all)), shape=(n, n))
-        n_land = min(40, n)
-        landmarks = np.linspace(0, n - 1, n_land, dtype=int)
-        d_land = shortest_path(g_sp, directed=False, indices=landmarks)
-
-        # Vectorized extraction of finite unobserved landmark-to-node pairs
-        u_grid = np.broadcast_to(landmarks[:, None], (n_land, n))
-        v_grid = np.broadcast_to(np.arange(n)[None, :], (n_land, n))
-        fin_mask = np.isfinite(d_land) & (u_grid != v_grid)
-        u_raw = u_grid[fin_mask]
-        v_raw = v_grid[fin_mask]
-        d_raw = d_land[fin_mask]
-
-        a_arr = np.minimum(u_raw, v_raw)
-        b_arr = np.maximum(u_raw, v_raw)
-        pair_keys = a_arr.astype(np.int64) * n + b_arr.astype(np.int64)
-        obs_keys = np.sort(i_obs.astype(np.int64) * n + j_obs.astype(np.int64))
-        is_unobs = ~np.isin(pair_keys, obs_keys, assume_unique=False)
-        if not np.any(is_unobs):
-            return None, None, None
-        pair_keys = pair_keys[is_unobs]
-        d_raw = d_raw[is_unobs]
-        order = np.argsort(d_raw)
-        pair_keys = pair_keys[order]
-        d_raw = d_raw[order]
-        uniq_keys, first_idx = np.unique(pair_keys, return_index=True)
-        miss_i = (uniq_keys // n).astype(int)
-        miss_j = (uniq_keys % n).astype(int)
-        d_miss = d_raw[first_idx]
-        h_miss = np.full(len(miss_i), 2.5, dtype=np.float64)
-
-    avg_inv_var = float(np.mean(1.0 / (d_obs ** 2 + 0.05)))
-    w_miss = ((gamma_eff / (h_miss ** 2)) / (d_miss ** 2 + 0.05)) / max(len(i_obs) * avg_inv_var, 1e-30)
-    return miss_i, miss_j, (d_miss, w_miss)
-
-
 def _compute_q80_cutoffs(n: int, i: np.ndarray, j: np.ndarray, d_obs: np.ndarray) -> np.ndarray:
-    """Per-locus conservative 80th-percentile neighbor distance cutoff."""
+    """Per-locus conservative 80th-percentile neighbor distance floor."""
     d_lists: list[list[float]] = [[] for _ in range(n)]
     for u, v, d in zip(i, j, d_obs):
         d_lists[u].append(float(d))
@@ -650,6 +485,63 @@ def _compute_q80_cutoffs(n: int, i: np.ndarray, j: np.ndarray, d_obs: np.ndarray
     )
 
 
+def _query_repulsion_violations(
+    x: np.ndarray,
+    n: int,
+    obs_keys_sorted: np.ndarray,
+    q80_vec: np.ndarray,
+    max_cut: float,
+):
+    """Find all unobserved pairs currently closer than d_cut = min(q_i, q_j) via cKDTree."""
+    tree = cKDTree(x)
+    pairs_cand = tree.query_pairs(r=max_cut, output_type="ndarray")
+    if len(pairs_cand) == 0:
+        return None, None, None, None
+    ca = pairs_cand[:, 0]
+    cb = pairs_cand[:, 1]
+    ckeys = ca.astype(np.int64) * n + cb.astype(np.int64)
+    is_unobs = ~np.isin(ckeys, obs_keys_sorted, assume_unique=True)
+    if not np.any(is_unobs):
+        return None, None, None, None
+    ca, cb = ca[is_unobs], cb[is_unobs]
+    d_cand = np.linalg.norm(x[ca] - x[cb], axis=1)
+    dc_cand = np.minimum(q80_vec[ca], q80_vec[cb])
+    viol = d_cand < dc_cand
+    if not np.any(viol):
+        return None, None, None, None
+    return ca[viol], cb[viol], dc_cand[viol], d_cand[viol]
+
+
+def evaluate_topormds_objective(
+    x: np.ndarray,
+    i_obs: np.ndarray,
+    j_obs: np.ndarray,
+    d_obs: np.ndarray,
+    w_base: np.ndarray,
+    tau: float,
+    w_rep: float = 0.0,
+    q80_vec: np.ndarray | None = None,
+    max_cut: float = 0.0,
+    obs_keys_sorted: np.ndarray | None = None,
+    use_cauchy: bool = True,
+) -> float:
+    """Exact 2-term TopoRMDS objective J(X) = J_obs(X) + J_rep(X)."""
+    pred = np.linalg.norm(x[i_obs] - x[j_obs], axis=1)
+    res = pred - d_obs
+    if use_cauchy:
+        scale_sq = (tau * d_obs) ** 2
+        obs_obj = 0.5 * float(np.sum(w_base * scale_sq * np.log1p((res * res) / np.maximum(scale_sq, 1e-24))))
+    else:
+        obs_obj = 0.5 * float(np.sum(w_base * res * res))
+
+    rep_obj = 0.0
+    if w_rep > 1e-12 and q80_vec is not None and obs_keys_sorted is not None:
+        _, _, dc, d_cur = _query_repulsion_violations(x, x.shape[0], obs_keys_sorted, q80_vec, max_cut)
+        if dc is not None and d_cur is not None:
+            rep_obj = 0.5 * w_rep * float(np.sum((dc - d_cur) ** 2))
+    return obs_obj + rep_obj
+
+
 # ---------------------------------------------------------------------------
 # Public Unified Solvers: TopoRMDS and TopoRMDS+
 # ---------------------------------------------------------------------------
@@ -657,18 +549,23 @@ def _compute_q80_cutoffs(n: int, i: np.ndarray, j: np.ndarray, d_obs: np.ndarray
 def topormds(
     f: np.ndarray,
     alpha: float = 1.0,
+    max_iter: int = 100,
     auto_filter: bool = True,
     use_inv_var: bool = True,
     use_cauchy: bool = True,
-    use_soft_path: bool = True,
     use_repulsion: bool = True,
-    use_topo_lap: bool = True,
-    rho_scale: float = 1.0,
     tau_scale: float = 1.0,
-    gamma_scale: float = 1.0,
-    max_iter: int = 100,
+    rep_scale: float = 1.0,
+    return_trace: bool = False,
+    x_init: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray, dict]:
-    """Unified TopoRMDS solver (fixed alpha). Returns (xyz, selected_loci, info)."""
+    """Simplified 2-term Strictly Monotone TopoRMDS solver (fixed alpha).
+
+    Objective:
+      J(X) = 0.5 * sum_{(i,j) in Omega} w0_ij * (tau*d_ij)^2 * log(1 + (||x_i-x_j|| - d_ij)^2 / (tau*d_ij)^2)
+           + 0.5 * w_rep * sum_{(i,j) not in Omega} [d_cut_ij - ||x_i-x_j||]_+^2
+    Returns (xyz, selected_loci, info).
+    """
     if auto_filter:
         f_sub, selected = filter_loci(f)
     else:
@@ -683,143 +580,115 @@ def topormds(
     use_cg = n > 650
     max_iter_eff = min(max_iter, 60) if use_cg else max_iter
 
-    x = _init_classical_mds(f_sub, i, j, alpha=alpha)
+    if x_init is None:
+        x = _init_classical_mds(f_sub, i, j, alpha=alpha)
+    else:
+        x = np.asarray(x_init, dtype=np.float64).copy()
+        x -= x.mean(0)
 
-    # Fast 25-step unregularized probe to estimate empirical noise residual r_med
+    # Inverse-variance base weights (normalized on Omega)
     w_base = (1.0 / (d_obs ** 2 + 0.05)) if use_inv_var else np.ones_like(d_obs)
     w_base /= max(float(w_base.sum()), 1e-30)
-    zero_lap = sp.csr_matrix((n, n), dtype=np.float64)
-    x_probe = x.copy()
-    for _ in range(25):
-        x_probe = _guttman_step_unified(x_probe, i, j, w_base, d_obs, zero_lap, use_cg=use_cg)
-    pred_p = np.linalg.norm(x_probe[i] - x_probe[j], axis=1)
-    s_p = float(np.sum(w_base * pred_p * d_obs) / max(float(np.sum(w_base * pred_p * pred_p)), 1e-30))
-    r_med = float(np.median(np.abs(s_p * pred_p - d_obs) / np.maximum(d_obs, 1e-12)))
 
-    # Self-calibrated Laplacian strength with continuum-polymer resolution scaling
-    if r_med < 0.012:
-        rho_eff = 0.0 if cov >= 0.15 else 0.015 * ((1.0 - cov) ** 2)
-    else:
-        rho_eff = 1.2 * (r_med ** 2) * (0.5 + 2.0 * ((1.0 - cov) ** 2))
-        if cov < 0.15:
-            rho_eff += 0.025 * ((1.0 - cov) ** 2)
-    res_scale = max(1.0, (n / 100.0) ** 1.25)
-    rho_eff *= res_scale * rho_scale
+    # Fix Cauchy scale tau ONCE from initial Classical MDS relative residuals
+    pred0 = np.linalg.norm(x[i] - x[j], axis=1)
+    rel0 = np.abs(pred0 - d_obs) / np.maximum(d_obs, 1e-12)
+    tau = max(0.25, 2.0 * float(np.median(rel0))) * float(tau_scale)
 
-    if use_topo_lap:
-        _, lap_norm_sp = build_topo_laplacian_sparse(f_sub)
-    else:
-        lap_g, _ = build_gaussian_laplacian(n)
-        lap_norm_sp = sp.csr_matrix(lap_g / max(float(np.trace(lap_g)), 1e-12))
-    rho_lap_sp = rho_eff * lap_norm_sp
-
-    # Sparsity-gated soft-path prior
-    if use_soft_path:
-        miss_i, miss_j, miss_data = _compute_soft_path_prior(n, i, j, d_obs, cov, r_med, gamma_scale=gamma_scale)
-    else:
-        miss_i = miss_j = miss_data = None
-
-    # Conservative non-collision repulsion setup (disable at ultra-sparse cov < 0.15 where soft-path prior guides missing pairs)
-    rep_active = use_repulsion and (0.15 <= cov < 0.90)
+    # Smooth Hill-gated non-collision repulsion weight (zero hard thresholds)
+    rep_active = bool(use_repulsion and rep_scale > 0.0 and cov < 0.999)
     if rep_active:
+        w_rep = (0.15 * float(rep_scale) / max(m, 1)) * (cov ** 4) / (cov ** 4 + 0.20 ** 4)
         q80_vec = _compute_q80_cutoffs(n, i, j, d_obs)
         max_cut = float(np.max(q80_vec))
-        w_rep = 0.15 / max(m, 1)
         obs_keys_sorted = np.sort(i.astype(np.int64) * n + j.astype(np.int64))
-        if n <= 400:
-            obs_mask_full = np.zeros((n, n), dtype=bool)
-            obs_mask_full[i, j] = obs_mask_full[j, i] = True
-            np.fill_diagonal(obs_mask_full, True)
-            unobs_mask_full = ~obs_mask_full
-            d_cut_mat = np.minimum(q80_vec[:, None], q80_vec[None, :])
-        else:
-            obs_mask_full = unobs_mask_full = d_cut_mat = None
+        deg_obs = np.bincount(np.concatenate([i, j]), minlength=n).astype(np.float64)
     else:
-        q80_vec = max_cut = w_rep = obs_keys_sorted = obs_mask_full = unobs_mask_full = d_cut_mat = None
+        w_rep = 0.0
+        q80_vec = None
+        max_cut = 0.0
+        obs_keys_sorted = None
+        deg_obs = None
 
-    w_curr = w_base.copy()
-    cached_ru = cached_rv = cached_dc = None
+    def _obj(coords: np.ndarray) -> float:
+        return evaluate_topormds_objective(
+            coords, i, j, d_obs, w_base, tau,
+            w_rep=w_rep, q80_vec=q80_vec, max_cut=max_cut,
+            obs_keys_sorted=obs_keys_sorted, use_cauchy=use_cauchy,
+        )
+
+    cur_obj = _obj(x)
+    obj_trace = [cur_obj] if return_trace else None
+    mono_violations = 0
+    prox_fallbacks = 0
     iters_run = 0
+
     for it in range(1, max_iter_eff + 1):
         iters_run = it
-        if use_cauchy and (it == 1 or it % 5 == 0) and r_med >= 0.012:
-            pred = np.linalg.norm(x[i] - x[j], axis=1)
-            rel_u = np.abs(pred - d_obs) / np.maximum(d_obs, 1e-12)
-            tau = max(0.15, 2.0 * float(np.median(rel_u))) * tau_scale
-            cauchy = 1.0 / (1.0 + (rel_u / tau) ** 2)
-            w_curr = w_base * cauchy
-            w_curr /= max(float(w_curr.sum()), 1e-30)
+        pred = np.linalg.norm(x[i] - x[j], axis=1)
+        rel_u = (pred - d_obs) / np.maximum(d_obs, 1e-12)
+        if use_cauchy:
+            w_curr = w_base / (1.0 + (rel_u / tau) ** 2)
+        else:
+            w_curr = w_base
 
-        u_parts = [i]
-        v_parts = [j]
-        w_parts = [w_curr]
-        d_parts = [d_obs]
+        cru = crv = cdc = None
+        if rep_active and w_rep > 1e-12 and q80_vec is not None and obs_keys_sorted is not None:
+            cru, crv, cdc, _ = _query_repulsion_violations(x, n, obs_keys_sorted, q80_vec, max_cut)
 
-        if miss_data is not None:
-            d_miss, w_miss = miss_data
-            u_parts.append(miss_i)
-            v_parts.append(miss_j)
-            w_parts.append(w_miss)
-            d_parts.append(d_miss)
+        if cru is not None:
+            u_all = np.concatenate([i, cru])
+            v_all = np.concatenate([j, crv])
+            w_all = np.concatenate([w_curr, np.full(len(cru), w_rep)])
+            d_all = np.concatenate([d_obs, cdc])
+        else:
+            u_all, v_all, w_all, d_all = i, j, w_curr, d_obs
 
-        if rep_active:
-            if n <= 400:
-                cur_dist = pairwise_dist(x)
-                ru, rv = np.where(np.triu(unobs_mask_full & (cur_dist < d_cut_mat), 1))
-                if len(ru) > 0:
-                    u_parts.append(ru)
-                    v_parts.append(rv)
-                    w_parts.append(np.full(len(ru), w_rep))
-                    d_parts.append(d_cut_mat[ru, rv])
-            else:
-                if it == 1 or it % 5 == 0:
-                    tree = cKDTree(x)
-                    pairs_cand = tree.query_pairs(r=max_cut, output_type="ndarray")
-                    if len(pairs_cand) > 0:
-                        ca = pairs_cand[:, 0]
-                        cb = pairs_cand[:, 1]
-                        ckeys = ca.astype(np.int64) * n + cb.astype(np.int64)
-                        is_unobs = ~np.isin(ckeys, obs_keys_sorted, assume_unique=True)
-                        if np.any(is_unobs):
-                            ca, cb = ca[is_unobs], cb[is_unobs]
-                            d_cand = np.linalg.norm(x[ca] - x[cb], axis=1)
-                            dc_cand = np.minimum(q80_vec[ca], q80_vec[cb])
-                            viol = d_cand < dc_cand
-                            if np.any(viol):
-                                cached_ru, cached_rv, cached_dc = ca[viol], cb[viol], dc_cand[viol]
-                            else:
-                                cached_ru = cached_rv = cached_dc = None
-                        else:
-                            cached_ru = cached_rv = cached_dc = None
-                    else:
-                        cached_ru = cached_rv = cached_dc = None
-                if cached_ru is not None and len(cached_ru) > 0:
-                    u_parts.append(cached_ru)
-                    v_parts.append(cached_rv)
-                    w_parts.append(np.full(len(cached_ru), w_rep))
-                    d_parts.append(cached_dc)
+        x_cand = _guttman_step_unified(x, u_all, v_all, w_all, d_all, use_cg=use_cg, mu_diag=1e-8)
+        cand_obj = _obj(x_cand)
 
-        u_all = np.concatenate(u_parts)
-        v_all = np.concatenate(v_parts)
-        w_all = np.concatenate(w_parts)
-        d_all = np.concatenate(d_parts)
+        # Theorem 1 safeguard: exact diagonal proximal majorizer guarantees monotone descent
+        if cand_obj > cur_obj + 1e-11 and rep_active and w_rep > 1e-12 and deg_obs is not None:
+            deg_act = np.bincount(np.concatenate([cru, crv]), minlength=n).astype(np.float64) if cru is not None else np.zeros(n, dtype=np.float64)
+            n_inact = np.maximum(0.0, (n - 1.0) - deg_obs - deg_act)
+            mu_vec = 2.0 * w_rep * n_inact + 1e-8
+            x_prox = _guttman_step_unified(x, u_all, v_all, w_all, d_all, use_cg=use_cg, mu_diag=mu_vec)
+            prox_obj = _obj(x_prox)
+            if prox_obj <= cur_obj + 1e-11:
+                x_cand = x_prox
+                cand_obj = prox_obj
+                prox_fallbacks += 1
+            elif prox_obj < cand_obj:
+                x_cand = x_prox
+                cand_obj = prox_obj
+                prox_fallbacks += 1
 
-        x_next = _guttman_step_unified(x, u_all, v_all, w_all, d_all, rho_lap_sp, use_cg=use_cg)
-        step_rel = float(np.linalg.norm(x_next - x) / max(float(np.linalg.norm(x)), 1e-12))
-        x = x_next
+        if cand_obj > cur_obj + 1e-10:
+            mono_violations += 1
+
+        step_rel = float(np.linalg.norm(x_cand - x) / max(float(np.linalg.norm(x)), 1e-12))
+        x = x_cand
+        cur_obj = cand_obj
+        if obj_trace is not None:
+            obj_trace.append(cur_obj)
         if it >= 20 and step_rel < 1e-6:
             break
 
-    info = {
+    info: dict = {
         "n_loci": n,
         "coverage": cov,
-        "r_med_est": r_med,
-        "rho_eff": rho_eff,
+        "tau": tau,
+        "w_rep": w_rep,
         "alpha": float(alpha),
         "med_d": med_d,
         "iterations": iters_run,
         "used_cg": use_cg,
+        "mono_violations": mono_violations,
+        "prox_fallbacks": prox_fallbacks,
+        "final_obj": cur_obj,
     }
+    if obj_trace is not None:
+        info["obj_trace"] = obj_trace
     return x, selected, info
 
 

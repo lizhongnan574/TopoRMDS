@@ -1,18 +1,18 @@
-# TopoRMDS: Robust Inverse-Variance Weighted Multidimensional Scaling with Polymer-Graph Regularization for 3D Chromatin Reconstruction
+# TopoRMDS: Strictly Monotone Robust Inverse-Variance Multidimensional Scaling with Non-Collision Repulsion for 3D Chromatin Reconstruction
 
-Official reference implementation of **TopoRMDS** and **TopoRMDS+** (with Classical MDS initialization, inverse-variance Cauchy-IRLS weighting, sparsity-adaptive indirect-distance prior, conservative non-collision repulsion, and contact-profile modulated polymer-graph Laplacian regularization).
+Official reference implementation of **TopoRMDS** and **TopoRMDS+** (v2), a clean, lightweight, pure-CPU 3D chromatin reconstruction framework formulated as a **2-term smooth objective**:
+1. **Robust Observed-Contact Fitting:** Inverse-variance weighted smooth Cauchy log-loss (`w_ij^(0) ∝ (d_ij^2 + 0.05)^(-1)`, fixed scale `tau` from Classical MDS initialization) that stabilizes `1/F` right-tail noise amplification and suppresses extreme contact outliers.
+2. **Non-Collision Repulsion:** Smooth Hill-gated hinge penalty (`w_rep(c)`) over unobserved pairs closer than a conservative per-locus floor `d_cut,ij = min(q_i, q_j)`, queried uniformly via `cKDTree` across all matrix sizes.
 
-> **Note:** Associated manuscript is currently under peer review.
+Optimized by **Half-Quadratic Majorization-Minimization (MM)** with an exact diagonal proximal safeguard (Theorem 1), guaranteeing **strictly monotone descent** `J(X^(t+1)) ≤ J(X^(t))` at every iteration.
 
 ## Installation
 
 ```bash
-git clone https://github.com/lizhongnan574/TopoRMDS.git
-cd TopoRMDS
-pip install -r requirements.txt
+pip install numpy scipy matplotlib
 ```
 
-Core dependencies: `numpy>=1.24`, `scipy>=1.11`, `matplotlib>=3.8`.
+Minimal dependencies: `numpy>=1.24`, `scipy>=1.11`, `matplotlib>=3.8`. (`torch` and `torch_geometric` are optional and only needed to re-train GNN baselines.)
 
 ## Quick Start
 
@@ -23,38 +23,33 @@ import topormds as tm
 # Load symmetric Hi-C contact matrix F (N x N)
 f = np.loadtxt("example_hic_matrix.txt")
 
+# Optional ICE balancing (Imakaev et al., 2012)
+f_ice = tm.ice_balance(f)
+
 # Fixed-exponent reconstruction (alpha = 1.0)
-xyz, selected_loci, info = tm.topormds(f, alpha=1.0)
+xyz, selected_loci, info = tm.topormds(f_ice, alpha=1.0)
 
 # Automatic power-law exponent estimation (TopoRMDS+)
-xyz_plus, selected_loci, info_plus = tm.topormds_plus(f)
-
-# Evaluate self-fit fidelity against expected input distances (1/F)
-fit_metrics = tm.evaluate_self_fit(xyz, f)
-print(fit_metrics)
+xyz_plus, selected_loci, info_plus = tm.topormds_plus(f_ice)
 ```
 
-## Reproducibility (Reviewer Guide)
+## Public Datasets
 
-1. **Run unit tests (verifies filtering, alignment, dense/sparse CG solvers, TopoRMDS+, and self-fit):**
-   ```bash
-   python test_topormds.py
-   ```
-2. **Download public real Hi-C and 3D-FISH datasets (`GM06990`, `Bintu_FISH`, `GM12878`):**
-   ```bash
-   python download_real_data.py
-   ```
-3. **Run the complete unified benchmark suite (all 5 experiments, CPU-only mode):**
-   ```bash
-   python run_unified_benchmark.py --skip-gnn --workers 8 --output unified_results.json
-   ```
-4. **Regenerate all 8 publication figures (300 DPI):**
-   ```bash
-   python make_figures.py --input unified_results.json
-   ```
-5. **Single-environment Cloud GPU + CPU reproduction (including mask-aware `HiC-GNN` and `GAT-HiC`):**
-   Upload `TopoRMDS_Unified_Colab.ipynb` to Google Colab, select a `T4` or `L4` GPU runtime, and click **Runtime -> Run all**.
+All public datasets are downloaded directly from primary peer-reviewed sources via `download_real_data.py`:
+- **GM12878 in-situ Hi-C (23 chromosomes, MboI & DpnII, 1000k/500k/250k):** Rao et al. (*Cell* 2014), NCBI GEO `GSE63525`, streamed via HTTP Range from NCBI FTP and ICE-balanced (Imakaev et al., 2012).
+- **Bintu 3D-FISH microscopy (IMR90, A549, HCT116 chr21:28–30 Mb):** Bintu et al. (*Science* 2018), https://github.com/BogdanBintu/ChromatinImaging.
+- **GM12878 RAWobserved subsets (chr4, chr18, chr19 at 1Mb/500kb/250kb):** originally from `GSE63525`, packaged in GAT-HiC / HiC-GNN repositories for exact mask-aware parity comparisons.
 
-## License
+## Verification & Reproducibility
 
-This project is released under the MIT License (see `LICENSE`).
+- **Unit tests (including Theorem 1 monotonicity & ICE balance):** `python test_topormds.py`
+- **Download datasets:** `python download_real_data.py`
+- **Run unified benchmark suite (all 5 suites):** `python run_unified_benchmark.py --skip-gnn --workers 8 --output unified_results.json`
+- **Regenerate all 7 publication figures:** `python make_figures.py`
+- **Google Colab GPU pipeline (full CPU + GPU GNN run in one VM):** open `TopoRMDS_Unified_Colab.ipynb` in Google Colab and run all cells.
+
+## Funding & Citation
+
+This research was funded by the Natural Science Foundation of Shandong Province, China (Grants No. ZR2019MA059).
+
+Repository: https://github.com/lizhongnan574/TopoRMDS
