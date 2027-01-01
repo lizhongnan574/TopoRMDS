@@ -1,7 +1,7 @@
 """Download and extract official public Hi-C and 3D-FISH datasets for TopoRMDS.
 
 Primary data sources:
-  1. GM12878 in-situ Hi-C (MboI primary & DpnII combined, 23 chromosomes at native 1Mb/500kb/250kb):
+  1. GM12878 in-situ Hi-C (MboI primary & DpnII combined, 23 chromosomes at native 1Mb/500kb/250kb/100kb):
      Rao et al., Cell 2014; GEO accession GSE63525 (streamed via HTTP Range from NCBI FTP).
      Matrices are ICE-balanced (Imakaev et al., Nature Methods 2012) and saved as .npz.
   2. Bintu et al. (Science 2018) super-resolution 3D-FISH coordinates (chr21:28-30 Mb):
@@ -34,7 +34,7 @@ HIC_SOURCES = {
     "DpnII": GEO_BASE + "GSE63525_GM12878_insitu_DpnII_combined_30.hic",
 }
 CHROMS = [str(k) for k in range(1, 23)] + ["X"]
-RES_MAP = {"1000k": 1_000_000, "500k": 500_000, "250k": 250_000}
+RES_MAP = {"1000k": 1_000_000, "500k": 500_000, "250k": 250_000, "100k": 100_000}
 
 
 def download_file(url: str, dest: Path) -> None:
@@ -161,14 +161,15 @@ def _decode_hic_block(raw_comp: bytes, ver: int) -> list[tuple[int, int, float]]
     return out
 
 
-def extract_gm12878_dual_enzyme() -> None:
-    """Stream all 23 GM12878 chromosomes (MboI & DpnII) at native 1000k, 500k, 250k from NCBI GSE63525."""
+def extract_gm12878_dual_enzyme(res_map: dict[str, int] | None = None) -> None:
+    """Stream all 23 GM12878 chromosomes (MboI & DpnII) at requested resolutions from NCBI GSE63525."""
+    active_res = res_map if res_map is not None else RES_MAP
     out_root = DATA_DIR / "GM12878_dual_enzyme"
-    expected_per_enzyme = len(RES_MAP) * len(CHROMS)
+    expected_per_enzyme = len(active_res) * len(CHROMS)
     for enzyme, url in HIC_SOURCES.items():
         missing = [
             (res_name, ch)
-            for res_name in RES_MAP
+            for res_name in active_res
             for ch in CHROMS
             if not (out_root / enzyme / res_name / f"chr{ch}.npz").exists()
         ]
@@ -183,7 +184,7 @@ def extract_gm12878_dual_enzyme() -> None:
         for ch in CHROMS:
             need_res = [
                 res_name
-                for res_name in RES_MAP
+                for res_name in active_res
                 if not (out_root / enzyme / res_name / f"chr{ch}.npz").exists()
             ]
             if not need_res:
@@ -194,7 +195,7 @@ def extract_gm12878_dual_enzyme() -> None:
             mp = 0
             _, _, n_res = struct.unpack_from("<iii", mbuf, mp)
             mp += 12
-            need_bp = {RES_MAP[rn]: rn for rn in need_res}
+            need_bp = {active_res[rn]: rn for rn in need_res}
             written: list[str] = []
             for _ in range(n_res):
                 ue = mbuf.index(b"\x00", mp)
@@ -229,10 +230,24 @@ def extract_gm12878_dual_enzyme() -> None:
 
 
 def main() -> None:
+    import argparse
+
+    parser = argparse.ArgumentParser(description="Download public Hi-C and 3D-FISH datasets.")
+    parser.add_argument("--resolutions", type=str, default="1000k,500k,250k,100k", help="Comma-separated resolutions from RES_MAP")
+    parser.add_argument("--only-dual", action="store_true", help="Only extract GM12878 dual-enzyme matrices")
+    args = parser.parse_args()
+
+    req_res = [r.strip() for r in args.resolutions.split(",") if r.strip()]
+    res_map = {r: RES_MAP[r] for r in req_res}
+
     DATA_DIR.mkdir(parents=True, exist_ok=True)
 
-    print("=== 1. GM12878 Dual-Enzyme (MboI vs DpnII, GSE63525, 23 chroms) ===", flush=True)
-    extract_gm12878_dual_enzyme()
+    print(f"=== 1. GM12878 Dual-Enzyme (MboI vs DpnII, GSE63525, 23 chroms, res={list(res_map.keys())}) ===", flush=True)
+    extract_gm12878_dual_enzyme(res_map=res_map)
+
+    if args.only_dual:
+        print("\nRequested dual-enzyme datasets ready!", flush=True)
+        return
 
     print("\n=== 2. Bintu et al. (Science 2018) 3D-FISH Coordinates ===", flush=True)
     fish_dir = DATA_DIR / "Bintu_FISH"

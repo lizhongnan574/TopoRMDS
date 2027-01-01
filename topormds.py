@@ -404,6 +404,128 @@ def lordg_gd(f: np.ndarray, alpha: float = 1.0, max_iter: int = 200) -> np.ndarr
     return x_opt - x_opt.mean(0)
 
 
+def pastis_pm2(
+    f: np.ndarray,
+    max_iter_pm1: int = 100,
+    max_iter_pm2: int = 150,
+    eps: float = 1e-3,
+    reg_scale: float = 1e-4,
+    alpha_bounds: tuple[float, float] = (-5.0, -0.5),
+) -> tuple[np.ndarray, dict]:
+    """Scale-invariant profiled Poisson likelihood baseline (PASTIS-PM2; Varoquaux et al., 2014).
+
+    Minimizes the negative profiled Poisson log-likelihood over ALL upper-triangular locus pairs
+    (naturally incorporating zero counts F_ij = 0 via the Poisson mean term):
+        L(X, alpha_p) = S_F * log(sum_{i<j} r_ij^alpha_p) - alpha_p * sum_{(i,j) in Omega} F_ij log r_ij
+                        + reg_scale * (mean(||x_i||^2) - 1)^2
+    where r_ij = sqrt(||x_i - x_j||^2 + eps^2), S_F = sum_{i<j} F_ij, and
+    beta_hat = S_F / sum_{i<j} r_ij^alpha_p is profiled out analytically.
+    """
+    f_clean = np.where(np.isfinite(f) & (f > 0), f, 0.0).astype(np.float64)
+    f_clean = 0.5 * (f_clean + f_clean.T)
+    np.fill_diagonal(f_clean, 0.0)
+    n = f_clean.shape[0]
+    ui, vj = np.triu_indices(n, 1)
+    f_vec = f_clean[ui, vj]
+    s_f = float(np.sum(f_vec))
+    if s_f <= 0.0:
+        raise ValueError("PASTIS-PM2 requires positive observed contacts.")
+    f_norm = f_vec / max(s_f, 1e-30)
+    nz = f_norm > 0.0
+    f_nz = f_norm[nz]
+    s_f_norm = 1.0  # sum(f_norm) == 1
+
+    # Initialize from Classical MDS (ShRec3D) scaled to unit RMS radius
+    x0 = shrec3d(f_clean, alpha=1.0)
+    x0 = x0 - x0.mean(0)
+    rad0 = float(np.sqrt(np.mean(np.sum(x0 * x0, axis=1))))
+    x0 = x0 / max(rad0, 1e-12)
+    eps2 = eps * eps
+    alpha_init = -3.0
+
+    def _loss_and_grad(x_flat: np.ndarray, alpha_p: float, need_alpha_grad: bool = False):
+        x = x_flat.reshape(n, 3)
+        x_c = x - x.mean(0)
+        q = np.sum(x_c * x_c, axis=1)
+        sq = np.maximum(q[:, None] + q[None, :] - 2.0 * (x_c @ x_c.T), 0.0)
+        r2_vec = sq[ui, vj] + eps2
+        log_r = 0.5 * np.log(r2_vec)
+
+        # Stable log-sum-exp for sum_{i<j} r_ij^alpha_p
+        a_log_r = alpha_p * log_r
+        max_alr = float(np.max(a_log_r))
+        exp_shift = np.exp(a_log_r - max_alr)
+        sum_exp = float(np.sum(exp_shift))
+        log_z = max_alr + np.log(max(sum_exp, 1e-300))
+
+        # Profiled normalized Poisson means (divide both beta_hat and F by S_F for clean scaling)
+        lam_norm = exp_shift / max(sum_exp, 1e-300)
+        nll = s_f_norm * log_z - float(np.dot(f_nz, a_log_r[nz]))
+        mean_r2 = float(np.mean(np.sum(x * x, axis=1)))
+        reg = reg_scale * (mean_r2 - 1.0) ** 2
+        loss = nll + reg
+
+        # Pairwise weight matrix G_ij = alpha_p * (lam_norm_ij - f_norm_ij) / r_ij^2
+        g_vec = alpha_p * (lam_norm - f_norm) / np.maximum(r2_vec, 1e-18)
+        g_mat = np.zeros((n, n), dtype=np.float64)
+        g_mat[ui, vj] = g_vec
+        g_mat[vj, ui] = g_vec
+        grad_x = (g_mat.sum(axis=1)[:, None] * x_c - g_mat @ x_c) + (4.0 * reg_scale / n) * (mean_r2 - 1.0) * x
+
+        if not need_alpha_grad:
+            return float(loss), grad_x.ravel()
+        grad_alpha = float(np.dot(lam_norm - f_norm, log_r))
+        return float(loss), grad_x.ravel(), grad_alpha
+
+    # Stage 1: PM1 warm-start at fixed alpha_p = -3.0
+    res1 = minimize(
+        lambda v: _loss_and_grad(v, alpha_init, need_alpha_grad=False),
+        x0.ravel(),
+        jac=True,
+        method="L-BFGS-B",
+        options={"maxiter": max_iter_pm1, "ftol": 1e-9},
+    )
+    x_pm1 = res1.x.reshape(n, 3)
+    x_pm1 = x_pm1 - x_pm1.mean(0)
+
+    # Stage 2: PM2 joint optimization over (X, alpha_p)
+    p0 = np.concatenate([x_pm1.ravel(), [alpha_init]])
+    bounds = [(None, None)] * (3 * n) + [alpha_bounds]
+
+    def _joint(p: np.ndarray):
+        loss, gx, ga = _loss_and_grad(p[:-1], float(p[-1]), need_alpha_grad=True)
+        return loss, np.concatenate([gx, [ga]])
+
+    res2 = minimize(
+        _joint,
+        p0,
+        jac=True,
+        method="L-BFGS-B",
+        bounds=bounds,
+        options={"maxiter": max_iter_pm2, "ftol": 1e-9},
+    )
+    x_opt = res2.x[:-1].reshape(n, 3)
+    x_opt = x_opt - x_opt.mean(0)
+    alpha_hat = float(res2.x[-1])
+
+    q = np.sum(x_opt * x_opt, axis=1)
+    sq = np.maximum(q[:, None] + q[None, :] - 2.0 * (x_opt @ x_opt.T), 0.0)
+    r2_vec = sq[ui, vj] + eps2
+    a_log_r = 0.5 * alpha_hat * np.log(r2_vec)
+    max_alr = float(np.max(a_log_r))
+    beta_hat = float(s_f * np.exp(-max_alr) / max(float(np.sum(np.exp(a_log_r - max_alr))), 1e-300))
+
+    info = {
+        "alpha_p": alpha_hat,
+        "alpha_eff": float(-1.0 / alpha_hat),
+        "beta": beta_hat,
+        "pm1_nit": int(res1.nit),
+        "pm2_nit": int(res2.nit),
+        "final_nll": float(res2.fun),
+    }
+    return x_opt, info
+
+
 # ---------------------------------------------------------------------------
 # TopoRMDS Internal Components (2-Term Strictly Monotone Half-Quadratic MM)
 # ---------------------------------------------------------------------------
@@ -424,8 +546,14 @@ def _guttman_step_unified(
     d_edge: np.ndarray,
     use_cg: bool,
     mu_diag: np.ndarray | float = 1e-8,
-) -> np.ndarray:
-    """SPD Guttman MM step via dense solve (N <= 650) or Jacobi-preconditioned CG (N > 650)."""
+    return_quad_dec: bool = False,
+):
+    """SPD Guttman MM step via dense solve (N <= 650) or Jacobi-preconditioned CG (N > 650).
+
+    When ``return_quad_dec=True``, also returns the exact quadratic majorizer decrease
+    0.5 * tr(dx^T H dx) for the uncentered step dx = x_new_raw - x, used by the Theorem 1
+    sufficient-decrease safeguard.
+    """
     n = x.shape[0]
     diff = x[u_idx] - x[v_idx]
     dist = np.sqrt(np.sum(diff * diff, axis=1))
@@ -453,8 +581,13 @@ def _guttman_step_unified(
         b_mat[np.arange(n), np.arange(n)] = deg_b
 
         rhs = b_mat @ x + mu_vec[:, None] * x
-        x_new = np.linalg.solve(lhs, rhs)
-        return x_new - x_new.mean(0)
+        x_new_raw = np.linalg.solve(lhs, rhs)
+        x_new = x_new_raw - x_new_raw.mean(0)
+        if return_quad_dec:
+            dx = x_new_raw - x
+            quad_dec = 0.5 * float(np.sum(dx * (lhs @ dx)))
+            return x_new, quad_dec
+        return x_new
 
     r_all = np.concatenate([u_idx, v_idx])
     c_all = np.concatenate([v_idx, u_idx])
@@ -465,11 +598,16 @@ def _guttman_step_unified(
     diag_lhs = np.maximum(v_sp.diagonal(), 1e-12)
     m_pre = spla.LinearOperator((n, n), matvec=lambda vec: vec / diag_lhs)
 
-    x_new = np.empty_like(x)
+    x_new_raw = np.empty_like(x)
     for col in range(3):
         sol, _ = spla.cg(v_sp, rhs[:, col], x0=x[:, col], M=m_pre, rtol=1e-5, maxiter=120)
-        x_new[:, col] = sol
-    return x_new - x_new.mean(0)
+        x_new_raw[:, col] = sol
+    x_new = x_new_raw - x_new_raw.mean(0)
+    if return_quad_dec:
+        dx = x_new_raw - x
+        quad_dec = 0.5 * float(np.sum(dx * (v_sp @ dx)))
+        return x_new, quad_dec
+    return x_new
 
 
 def _compute_q80_cutoffs(n: int, i: np.ndarray, j: np.ndarray, d_obs: np.ndarray) -> np.ndarray:
@@ -644,21 +782,24 @@ def topormds(
         else:
             u_all, v_all, w_all, d_all = i, j, w_curr, d_obs
 
-        x_cand = _guttman_step_unified(x, u_all, v_all, w_all, d_all, use_cg=use_cg, mu_diag=1e-8)
+        delta_ridge = 1e-8
+        eta_sd = 1e-4
+        x_cand, cand_dec = _guttman_step_unified(
+            x, u_all, v_all, w_all, d_all, use_cg=use_cg, mu_diag=delta_ridge, return_quad_dec=True
+        )
         cand_obj = _obj(x_cand)
 
-        # Theorem 1 safeguard: exact diagonal proximal majorizer guarantees monotone descent
-        if cand_obj > cur_obj + 1e-11 and rep_active and w_rep > 1e-12 and deg_obs is not None:
+        # Theorem 1 sufficient-decrease safeguard: accept fast ridge-only Guttman candidate
+        # iff it satisfies J(X_cand) <= J(X^(t)) - eta_sd * Q_dec; otherwise invoke the exact
+        # diagonal proximal majorizer mu^(t) + delta_ridge * 1 (guaranteed strictly SPD).
+        sufficient_dec = cand_obj <= cur_obj - eta_sd * max(cand_dec, 0.0) + 1e-12
+        if not sufficient_dec and rep_active and w_rep > 1e-12 and deg_obs is not None:
             deg_act = np.bincount(np.concatenate([cru, crv]), minlength=n).astype(np.float64) if cru is not None else np.zeros(n, dtype=np.float64)
             n_inact = np.maximum(0.0, (n - 1.0) - deg_obs - deg_act)
-            mu_vec = 2.0 * w_rep * n_inact + 1e-8
+            mu_vec = 2.0 * w_rep * n_inact + delta_ridge
             x_prox = _guttman_step_unified(x, u_all, v_all, w_all, d_all, use_cg=use_cg, mu_diag=mu_vec)
             prox_obj = _obj(x_prox)
-            if prox_obj <= cur_obj + 1e-11:
-                x_cand = x_prox
-                cand_obj = prox_obj
-                prox_fallbacks += 1
-            elif prox_obj < cand_obj:
+            if prox_obj <= cur_obj + 1e-12 or prox_obj < cand_obj:
                 x_cand = x_prox
                 cand_obj = prox_obj
                 prox_fallbacks += 1

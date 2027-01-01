@@ -116,6 +116,72 @@ def test_ice_balance():
     assert np.allclose(f_bal, f_bal.T)
 
 
+def test_dense_matrix_and_no_repulsion_spd():
+    """Verify strict SPD ridge safeguard handles dense (c=1) and w_rep=0 without singularity."""
+    _, truth = _toy_helix(20, alpha=1.0, noise=0.05)
+    d = tm.pairwise_dist(truth)
+    f_dense = 1.0 / np.maximum(d, 0.2)
+    np.fill_diagonal(f_dense, 0.0)
+    xyz1, _, info1 = tm.topormds(f_dense, alpha=1.0, auto_filter=False, use_repulsion=False, return_trace=True)
+    assert np.all(np.isfinite(xyz1)) and info1["mono_violations"] == 0
+    xyz2, _, info2 = tm.topormds(f_dense, alpha=1.0, auto_filter=False, use_repulsion=True, return_trace=True)
+    assert np.all(np.isfinite(xyz2)) and info2["mono_violations"] == 0
+
+
+def test_pastis_pm2_gradient_and_accuracy():
+    """Verify PASTIS-PM2 analytical gradient via central differences and helix recovery."""
+    f, truth = _toy_helix(25, alpha=1.0, noise=0.05, seed=99)
+    n = f.shape[0]
+    ui, vj = np.triu_indices(n, 1)
+    f_vec = f[ui, vj]
+    f_norm = f_vec / float(np.sum(f_vec))
+    nz = f_norm > 0.0
+    eps2 = 1e-6
+    reg_scale = 1e-4
+
+    def _obj_and_grad(p: np.ndarray):
+        x = p[:-1].reshape(n, 3)
+        a = float(p[-1])
+        x_c = x - x.mean(0)
+        q = np.sum(x_c * x_c, axis=1)
+        sq = np.maximum(q[:, None] + q[None, :] - 2.0 * (x_c @ x_c.T), 0.0)
+        r2 = sq[ui, vj] + eps2
+        log_r = 0.5 * np.log(r2)
+        alr = a * log_r
+        m = float(np.max(alr))
+        ex = np.exp(alr - m)
+        se = float(np.sum(ex))
+        lam = ex / max(se, 1e-300)
+        mean_r2 = float(np.mean(np.sum(x * x, axis=1)))
+        loss = (m + np.log(se)) - float(np.dot(f_norm[nz], alr[nz])) + reg_scale * (mean_r2 - 1.0) ** 2
+        g_vec = a * (lam - f_norm) / r2
+        g_mat = np.zeros((n, n), dtype=np.float64)
+        g_mat[ui, vj] = g_mat[vj, ui] = g_vec
+        gx = (g_mat.sum(axis=1)[:, None] * x_c - g_mat @ x_c) + (4.0 * reg_scale / n) * (mean_r2 - 1.0) * x
+        ga = float(np.dot(lam - f_norm, log_r))
+        return float(loss), np.concatenate([gx.ravel(), [ga]])
+
+    rng = np.random.default_rng(123)
+    p = np.concatenate([rng.normal(scale=0.6, size=3 * n), [-2.5]])
+    _, g_ana = _obj_and_grad(p)
+    h = 1e-6
+    check_idx = list(range(0, 3 * n, 7)) + [3 * n]
+    max_err = 0.0
+    for k in check_idx:
+        p_pos = p.copy(); p_pos[k] += h
+        p_neg = p.copy(); p_neg[k] -= h
+        g_num = (_obj_and_grad(p_pos)[0] - _obj_and_grad(p_neg)[0]) / (2.0 * h)
+        denom = max(1.0, abs(g_ana[k]), abs(g_num))
+        max_err = max(max_err, abs(g_ana[k] - g_num) / denom)
+    assert max_err < 1e-5, f"PASTIS-PM2 gradient check failed: max_rel_err={max_err}"
+
+    xyz, info = tm.pastis_pm2(f)
+    assert xyz.shape == (n, 3) and np.all(np.isfinite(xyz))
+    assert -5.0 <= info["alpha_p"] <= -0.5
+    ev = tm.evaluate_prediction(xyz, truth, f)
+    assert ev["normalized_rmsd"] < 0.25, f"PASTIS-PM2 accuracy too low: {ev['normalized_rmsd']}"
+
+
 if __name__ == "__main__":
     test_filter_and_holdout()
     test_alignment_invariance()
@@ -124,4 +190,6 @@ if __name__ == "__main__":
     test_self_fit_evaluation()
     test_strict_monotonicity()
     test_ice_balance()
+    test_dense_matrix_and_no_repulsion_spd()
+    test_pastis_pm2_gradient_and_accuracy()
     print("ALL TOPORMDS UNIT TESTS PASSED!")

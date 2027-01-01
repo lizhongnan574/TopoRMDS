@@ -128,6 +128,8 @@ def solve_cpu_method(mat: np.ndarray, mname: str) -> tuple[np.ndarray, dict]:
         return xyz, info
     if mname == "LorDG":
         return tm.lordg_gd(mat, alpha=1.0), {}
+    if mname == "PASTIS-PM2":
+        return tm.pastis_pm2(mat)
     if mname == "W-SMACOF":
         return run_w_smacof(mat), {}
     if mname == "TopoRMDS":
@@ -384,10 +386,8 @@ def _worker_gm12878_dual_chrom(args: tuple[str, str, list[str], bool]) -> tuple[
 
         heldout_dscc = None
         if f_m_train is not None and hi is not None and len(hi) >= 5:
-            if mname == "TopoRMDS+" and "alpha" in info_m:
-                xyz_tr, _, _ = timed_run(lambda: tm.topormds(f_m_train, alpha=info_m["alpha"], auto_filter=False))
-            else:
-                xyz_tr, _, _ = timed_run(lambda m=mname: solve_cpu_method(f_m_train, m))
+            # Strictly leak-free: fit TopoRMDS+ (including alpha) solely on f_m_train
+            xyz_tr, _, _ = timed_run(lambda m=mname: solve_cpu_method(f_m_train, m))
             heldout_dscc = tm.evaluate_hic_fit(xyz_tr, f_m, hi, hj)
 
         row["methods"][mname] = {
@@ -1096,10 +1096,8 @@ def run_exp4_gm12878(gnn_ma_runner=None) -> dict:
         for mname in methods:
             xyz_full, info_full, dt_full = timed_run(lambda m=mname: solve_cpu_method(f_clean, m))
             obs_dscc = tm.evaluate_hic_fit(xyz_full, f_clean)
-            if mname == "TopoRMDS+" and "alpha" in info_full:
-                xyz_tr, _, _ = timed_run(lambda: tm.topormds(f_train, alpha=info_full["alpha"], auto_filter=False))
-            else:
-                xyz_tr, _, _ = timed_run(lambda m=mname: solve_cpu_method(f_train, m))
+            # Strictly leak-free: fit TopoRMDS+ (including alpha) solely on f_train
+            xyz_tr, _, _ = timed_run(lambda m=mname: solve_cpu_method(f_train, m))
             hold_dscc = tm.evaluate_hic_fit(xyz_tr, f_clean, hi, hj)
             row["methods"][mname] = {"obs_dscc": obs_dscc, "heldout_dscc": hold_dscc, "seconds": dt_full}
 
